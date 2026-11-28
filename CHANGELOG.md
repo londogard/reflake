@@ -4,6 +4,97 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and Reflake currently tracks changes before its first public alpha release.
 
+## [0.8.0] - 2026-11-28
+
+### Added
+
+- **Git-style ref resolution (`HEAD`, short SHAs, `~N` / `^N`) & `checkout -b`:** `resolve_ref` and `reflake://` VFS URIs now resolve `HEAD`, unique commit prefixes (`>= 7` hex chars), and relative parent traversal (`main~2`, `HEAD^`, `merge^2`); `branch <name> [start_ref]`, `checkout -b <branch> [start_ref]`, and single-argument `diff <ref>` work out of the box.
+- **Lock-free optimistic CAS retries (`retries=N` / `--retries`):** concurrent writers touching disjoint paths automatically rebase their metadata tree onto the winning commit and retry CAS without re-uploading blobs, while overlapping edits still fail closed with `ConflictError`.
+- **Promisor-aware `fsck` & shared GC retention pins (`refs/keep/*`, `reflake retain`):** metadata-only clones pass `fsck` (and `fsck --verify-blobs`) against their promisor store, and `repo.retain()` / `reflake retain [--ttl SEC]` protects commits across all clients during aggressive GC.
+- **`SECURITY.md`, Format v3 stability spec (`docs/architecture.md`), Sigstore build provenance attestations, and `examples/multimodal_ai_lineage.py`.**
+- **Lazy promisor reads & default remote sync (`promisor_url`):** metadata-only `clone` and `pull`/`fetch --metadata-only` now lazily fetch, Blake3-verify, and cache blobs on `cat`/`restore`/`export`, stream VFS ranged reads directly from the promisor store, and allow `reflake push`/`pull`/`fetch` without repeating the remote URL.
+- **Exhaustive crash-injection suite (`tests/test_crash_injection.py`) & multi-provider CAS CI matrix:** step-by-step fault injection across `commit`, `Transaction`, `promote`, `merge`, `push`, and `pull`, plus MiniStack + MinIO PR matrix and AWS S3 / Cloudflare R2 / GCS cloud CAS jobs in CI.
+- **Native zero-GIL storage URI resolution:** `repo.resolve_storage_uris()` and `reflake uris [--values-only]` resolve tracked paths/globs to direct `s3://`/`gs://`/`az://`/local blob paths for Polars, Ray Data, Spark, and PyTorch.
+- **Zero-catalog self-describing `reflake://` URIs & `repo.vfs()`:** `ReflakeFileSystem` now opens `reflake://s3://bucket/prefix@ref/path` directly without requiring `REFLAKE_CATALOG`, and `fsspec` compatibility was widened to `>=2023.6.0`.
+- **Ranged Parquet & dataset diff reports (`core/report.py`) & GitHub Action (`action.yml`):** `repo.diff_summary()`, `reflake diff --stat` / `--markdown` / `--drift`, and composite GitHub Action for automated Pull Request dataset + Arrow schema/row-count diffs.
+- **CLI ergonomics:** `checkout --restore [--force]` (plus dirty-worktree notes), `commit --no-allow-empty` (`allow_empty=False`), `ls -H` / `--human-readable`, and `argparse` parent global options replacing raw token hoisting.
+
+### Changed
+
+- **Canonical recursive 256-HAMT Merkle trees:** bucketed directories collapse back to plain nodes when shrinking `<= 2,048` entries (restoring history-independent Merkle hashes) and split recursively at deeper hex prefixes above ~524k flat files.
+- **O(changes) streaming worktree commits & CoW reflinks:** full-worktree `commit()` stream-diffs against `parent_tree` via `StatCache`, hashes files ≥64 KiB via `blake3().update_mmap()`, and clones local blobs copy-on-write via APFS `clonefile` / Linux `FICLONE`.
+- **Subtree-pruned sync & pooled external sources:** incremental `push`/`pull` skips subtrees already reachable at `dst_head`, uploads local blobs without `/tmp` spooling, uses server-side `obstore.copy` within the same bucket, and pools `_source_backend` clients.
+- **Bounded-RAM GC & deduplicated-blob GC safety:** `repo_gc` spills reachability sets above 100k objects to a temp `WITHOUT ROWID` SQLite index, and re-referencing stale (>1h) blobs/trees refreshes `last_modified`.
+
+### Fixed
+
+- `repo.status(ref=...)` now resolves tags and commit IDs via `resolve_ref` instead of treating non-branch refs as unborn branches.
+- `reflake commit -m "--json"` no longer misparses `--json` as the global JSON flag.
+
+## [0.7.0] - 2026-11-27
+
+**Architecture consolidation onto `obstore`, Apache-2.0 licensing, and hardening.**
+Reflake v0.7 simplifies the engine to 3 runtime dependencies (`blake3`,
+`msgspec`, `obstore`) and 16 modules, replacing the bespoke `boto3`/`s5cmd`/
+Parquet-footer/on-disk-staging stack with unified object storage, direct
+atomic commits, in-memory `Transaction`s, O(1) `squash`, and fixed
+256-hash-bucket Merkle trees.
+
+### Added
+
+- **Apache-2.0 License** (replacing AGPL-3.0-or-later) for frictionless embedding
+  in data and ML pipelines.
+- **Client-local `StatCache`** (`cache/stat-cache.json`, configurable via
+  `config set stat_cache true|false`) with a racy-mtime barrier so clean
+  `status` and no-op `commit` skip re-hashing and skip redundant remote `HEAD`
+  probes.
+- **Commit provenance & custom metadata:** `author` (`--author` /
+  `REFLAKE_AUTHOR`) and `metadata` (`--meta KEY=VALUE`) included in commit
+  identity hashing (omitted when unset so legacy/anonymous commit IDs remain
+  unchanged).
+- **Object-store CAS capability probe:** `ObstoreObjectStore.probe_cas()`
+  (`init --verify-cas`, `fsck --check-cas`) verifies `If-None-Match` and
+  `If-Match` enforcement and fails closed on broken S3-compatible gateways.
+- **Snapshot export:** `repo.export()` and `reflake export <dest> [paths...]`
+  to materialize a snapshot outside the repository without `.reflake/`.
+- **VFS discovery & tear-free pinning:** `ReflakeFileSystem` accepts
+  `endpoint_url`, `storage_options`, `catalog` / `REFLAKE_CATALOG`, and
+  provides `resolve_uri()` to pin mutable branch URIs to immutable commit IDs.
+- **CLI ergonomics:** global `--endpoint`, `diff <a>..<b>` syntax, `log -n`,
+  `commit --sync-deletes`, and a `status` hint for worktree deletions.
+
+### Changed
+
+- **Unified `ObstoreObjectStore`** over Local, S3, GCS, Azure, HTTP, and Memory.
+- **O(directory) `ReflakeFileSystem.ls`:** uses `TreeWalker.list_directory()`
+  instead of walking the entire repository tree.
+- **Parallel latency-bound reads:** `TreeWalker` fetches 256-bucket nodes in
+  parallel, `missing_object_ids` probes concurrently, and `identity verify --drift`
+  checks remote ETags in parallel.
+- **Remote client state isolation:** pure remote CLI/API calls store client
+  state under `$REFLAKE_CLIENT_DIR` or `$XDG_CACHE_HOME/reflake/clients/`
+  instead of creating `.reflake/` in the current working directory.
+- **Streaming `cat` & lazy heap `log`:** `repo.iter_cat()` streams chunks with
+  incremental Blake3 verification; `repo.log(limit=...)` yields commits lazily.
+- **Strict 3-wave sync (`blobs` → `trees` → `commits`)** with bounded commit-DAG
+  walks stopping at `dst_head` and `--metadata-only` support for tags.
+
+### Fixed
+
+- Idempotent `write_commit_bytes(..., if_missing=True)` so concurrent pushes of
+  identical commits no longer raise `ConflictError`.
+- `Transaction` pins its base commit on first ref read (catching mid-transaction
+  races via CAS) and supports composing `add` → `mv` → `rm` within one
+  transaction.
+- `repo.status()` is strictly read-only and no longer creates branch refs on
+  unborn/remote stores.
+- `fsck --verify-blobs` flags `OSError`/`StorageError` reads as corrupt instead
+  of counting them as verified.
+- Local `write_blob_stream` writes temp files inside `.reflake/blobs/` rather
+  than `/tmp`.
+- Fixed stale `scripts/profile_commit.py`, `scripts/profile_gc.py`, and
+  removed stale `dist/reflake-0.6.0*` build artifacts.
+
 ## [0.6.0] - 2026-11-10
 
 **Production-hardening pass from the 0.5.1 review.** No on-disk format change:

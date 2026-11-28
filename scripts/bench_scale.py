@@ -39,7 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from reflake import init_repository, open_repository  # noqa: E402
-from reflake.core.objects.tree import MAX_TREE_ENTRIES  # noqa: E402
+from reflake.core.tree import MAX_TREE_ENTRIES  # noqa: E402
 
 
 @dataclass
@@ -118,7 +118,7 @@ def run(files: int, directories: int, *, keep: Path | None = None) -> Result:
         repo.store.write_tree_bytes = original_write  # type: ignore[assignment]
 
         start = time.perf_counter()
-        repo.status(working_tree=True)
+        repo.status()
         result.status_s = time.perf_counter() - start
 
         reads, _ = _counting_reader(repo)
@@ -142,8 +142,8 @@ def run(files: int, directories: int, *, keep: Path | None = None) -> Result:
         result.lookup_cold_node_reads = len(reads)
         result.lookup_ms = (time.perf_counter() - start) * 1000
 
-        # Cold prefix listing inside one directory. A sharded directory must
-        # fetch only the shard whose range contains the prefix.
+        # Cold prefix listing inside one directory. A bucketed directory scatters
+        # entries across 256 hash buckets, so listing a directory reads its buckets.
         prefix = target.rsplit("/", 1)[0]
         repo.store.tree_cache._entries.clear()
         reads.clear()
@@ -161,14 +161,12 @@ def run(files: int, directories: int, *, keep: Path | None = None) -> Result:
                 f"{result.noop_tree_writes} tree objects (expected 0)"
             )
         # Structural budgets. A cold path resolution reads root + one node per
-        # path level, plus one shard when the containing directory is
-        # sharded. Listing a whole directory must read every one of its
-        # shards; listing *inside* it must read one (that is the shard-range
-        # pruning this harness exists to protect).
+        # path level, plus one hash bucket when the containing directory is
+        # bucketed. Listing a bucketed directory reads up to all 256 buckets.
         per_directory = max(1, files // directories)
-        shards = -(-per_directory // MAX_TREE_ENTRIES) if per_directory else 0
-        expected_lookup = 2 + (1 if shards > 1 else 0)
-        expected_prefix = 2 + (shards if shards > 1 else 0)
+        is_bucketed_dir = per_directory > MAX_TREE_ENTRIES
+        expected_lookup = 2 + (1 if is_bucketed_dir else 0)
+        expected_prefix = 2 + (256 if is_bucketed_dir else 0)
         if result.lookup_cold_node_reads > expected_lookup:
             result.problems.append(
                 f"cold lookup read {result.lookup_cold_node_reads} nodes "

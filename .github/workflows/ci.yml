@@ -116,6 +116,10 @@ jobs:
 
   s3-integration:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: ["ministack", "minio"]
 
     steps:
       - name: Check out repository
@@ -132,8 +136,69 @@ jobs:
       - name: Install dependencies
         run: uv sync --group dev
 
-      - name: Run S3 integration tests against MiniStack
-        run: bash scripts/run_s3_integration.sh
+      - name: Run S3 integration & CAS suite (${{ matrix.provider }})
+        run: bash scripts/run_s3_integration.sh --provider "${{ matrix.provider }}"
+
+  cloud-cas-matrix:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: aws-s3
+            uri_secret: REFLAKE_AWS_IT_URI
+            endpoint_secret: ""
+          - name: cloudflare-r2
+            uri_secret: REFLAKE_R2_IT_URI
+            endpoint_secret: REFLAKE_R2_IT_ENDPOINT
+          - name: gcs
+            uri_secret: REFLAKE_GCS_IT_URI
+            endpoint_secret: ""
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Run live cloud CAS & integration tests (${{ matrix.name }})
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.REFLAKE_IT_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.REFLAKE_IT_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.REFLAKE_IT_REGION || 'us-east-1' }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.REFLAKE_GCS_CREDENTIALS_JSON }}
+          REFLAKE_AWS_IT_URI: ${{ secrets.REFLAKE_AWS_IT_URI }}
+          REFLAKE_R2_IT_URI: ${{ secrets.REFLAKE_R2_IT_URI }}
+          REFLAKE_R2_IT_ENDPOINT: ${{ secrets.REFLAKE_R2_IT_ENDPOINT }}
+          REFLAKE_GCS_IT_URI: ${{ secrets.REFLAKE_GCS_IT_URI }}
+        run: |
+          set -euo pipefail
+          URI_VAR="${{ matrix.uri_secret }}"
+          EP_VAR="${{ matrix.endpoint_secret }}"
+          export REFLAKE_IT_URI="${!URI_VAR:-}"
+          if [[ -z "${REFLAKE_IT_URI}" ]]; then
+            echo "Skipping ${{ matrix.name }}: secret ${URI_VAR} is not configured."
+            exit 0
+          fi
+          if [[ -n "${EP_VAR}" ]]; then
+            export REFLAKE_IT_ENDPOINT="${!EP_VAR:-}"
+          fi
+          if [[ -n "${GOOGLE_APPLICATION_CREDENTIALS_JSON:-}" ]]; then
+            CRED_FILE="$(mktemp)"
+            printf '%s' "${GOOGLE_APPLICATION_CREDENTIALS_JSON}" > "${CRED_FILE}"
+            export GOOGLE_APPLICATION_CREDENTIALS="${CRED_FILE}"
+          fi
+          uv run pytest tests/test_s3_integration.py -v -m integration
 
   isolated-install-smoke:
     needs: [test-and-build]
@@ -181,6 +246,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       id-token: write # OIDC -> PyPI trusted publishing (no API token)
+      attestations: write # Cryptographic Sigstore build provenance
       contents: read
 
     steps:
@@ -209,8 +275,13 @@ jobs:
       - name: Build package
         run: uv build
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
+
       - name: Publish to PyPI
-        run: uv publish --publish-url https://upload.pypi.org/legacy/ --check-url https://pypi.org/pypi/reflake/json
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/pypi/reflake/json
 
   benchmarks:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from reflake.core import CorruptCommitError, create_repository
+from reflake.core import IntegrityError, create_repository
 
 
 def _strip_generation(store, commit_id: str) -> None:
@@ -49,7 +49,7 @@ def test_ancestor_checks_work_for_legacy_commits(tmp_path: Path) -> None:
 
 
 def test_merge_base_works_for_legacy_commits(tmp_path: Path) -> None:
-    from reflake.core.repository_support import merge_base_commit
+    from reflake.core.utils import merge_base_commit
 
     (tmp_path / "base.txt").write_text("base")
     repo = create_repository(str(tmp_path))
@@ -82,10 +82,10 @@ def test_corrupt_commit_object_raises_domain_error(tmp_path: Path) -> None:
 
     corrupt_id = "f" * 64
     repo.store.write_commit_bytes(corrupt_id, b"{not json")
-    with pytest.raises(CorruptCommitError):
+    with pytest.raises(IntegrityError):
         repo.read_commit(corrupt_id)
 
     missing_fields_id = "e" * 64
     repo.store.write_commit_bytes(missing_fields_id, b'{"message": "nope"}')
-    with pytest.raises(CorruptCommitError):
+    with pytest.raises(IntegrityError):
         repo.read_commit(missing_fields_id)

@@ -70,8 +70,10 @@ def test_cli_exit_code_reflects_problems(tmp_path: Path, capsys) -> None:
 
 def test_corrupt_tree_object_is_reported(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
-    commit = repo.read_commit(repo.head_commit())
-    tree_path = repo.store.tree_path(commit.tree)
+    head = repo.head_commit()
+    assert head is not None
+    commit = repo.read_commit(head)
+    tree_path = repo.store.object_path("tree", commit.tree)  # type: ignore[attr-defined]
     tree_path.write_bytes(b'{"not": "a tree"}\n')
 
     result = repo.fsck()
@@ -96,8 +98,7 @@ def test_pointer_entries_are_counted_not_flagged(tmp_path: Path) -> None:
     (tmp_path / "source.txt").write_text("payload")
     init_repository(tmp_path)
     repo = open_repository(tmp_path)
-    repo.add(["source.txt"], identity_mode="pointer")
-    repo.commit("pointer", staged_only=True)
+    repo.commit("pointer", ["source.txt"], identity_mode="pointer")
 
     result = repo.fsck()
     assert result.ok, "pointer entries are unverifiable by design, not broken"

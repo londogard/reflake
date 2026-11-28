@@ -32,7 +32,7 @@ If `REFLAKE_MINISTACK_ENDPOINT` is unset or unreachable, the integration tests s
 
 ## Project Expectations
 
-- Reflake is licensed under AGPL-3.0-or-later; preserve the license and notice files in redistributions.
+- Reflake is licensed under Apache-2.0; preserve the license and notice files in redistributions.
 - Prefer Python type hints by default.
 - Keep Reflake client-first: no server, daemon, or central database.
 - Keep canonical blob storage simple and immutable.

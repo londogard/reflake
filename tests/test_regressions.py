@@ -1,10 +1,4 @@
-"""Regression tests for the 2026-08 review findings.
-
-Covers the staged-overlay sort-order bug, merge-aware ancestry (is_ancestor,
-fast-forward, push after a 3-way merge), quoted-filename serialization,
-streaming three-way merge output, S3 endpoint wiring, and the batch transfer
-backend API.
-"""
+"""Regression tests: sort order, merge-aware ancestry, quoted names, endpoint wiring."""
 
 from __future__ import annotations
 
@@ -12,64 +6,35 @@ import json
 from pathlib import Path
 from typing import Any
 
+from obstore.store import MemoryStore
+
 from reflake.cli import run_cli
-from reflake.core import create_repository, open_repository
-from reflake.core.domain import StageChange
-from reflake.core.objects.transfer import (
-    S3BlobTransferBackend,
-    S5CmdBlobTransferBackend,
-)
-from reflake.core.repository_sync import push
+from reflake.core import create_repository, open_repository, push
+from reflake.core.config import ReflakeConfig
 
 
 def _make_commit(repo, name: str, message: str) -> str:
     path = repo.root / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"content-{name}")
-    return repo.commit(message)
+    return repo.commit(message, [name])
 
 
-def _stage_add(repo, path: str, *, source_uri: str | None = None) -> None:
-    repo.staging.save(
-        "main",
-        {
-            **repo.staging.load("main"),
-            path: StageChange(
-                path=path,
-                action="add",
-                identity_mode="content",
-                source_uri=source_uri or (repo.root / path).as_uri(),
-            ),
-        },
-    )
-
-
-# ── B1: commit --staged with an alphabetically-earlier new path ──────────────
-
-
-def test_staged_commit_with_earlier_sorting_path(tmp_path: Path) -> None:
+def test_commit_with_earlier_sorting_path(tmp_path: Path) -> None:
     repo = create_repository(tmp_path)
     _make_commit(repo, "z.txt", "base")
-
-    (tmp_path / "a.txt").write_text("a-content")
-    _stage_add(repo, "a.txt")
-
-    commit_id = repo.commit("staged add of a.txt", staged_only=True)
-    assert commit_id
+    _make_commit(repo, "a.txt", "add a.txt")
     assert sorted(repo.resolve_entries("main")) == ["a.txt", "z.txt"]
 
 
-def test_staged_commit_with_nested_earlier_sorting_paths(tmp_path: Path) -> None:
+def test_commit_with_nested_earlier_sorting_paths(tmp_path: Path) -> None:
     repo = create_repository(tmp_path)
     _make_commit(repo, "t/top.txt", "base")
 
     (tmp_path / "a" / "deep.txt").parent.mkdir(parents=True)
     (tmp_path / "a" / "deep.txt").write_text("deep")
     (tmp_path / "b_first.txt").write_text("b")
-    _stage_add(repo, "a/deep.txt")
-    _stage_add(repo, "b_first.txt")
-
-    repo.commit("nested staged adds", staged_only=True)
+    repo.commit("nested adds", ["a/deep.txt", "b_first.txt"])
     assert sorted(repo.resolve_entries("main")) == [
         "a/deep.txt",
         "b_first.txt",
@@ -77,9 +42,7 @@ def test_staged_commit_with_nested_earlier_sorting_paths(tmp_path: Path) -> None
     ]
 
 
-def test_cli_staged_commit_with_earlier_sorting_path(
-    tmp_path: Path, capsys
-) -> None:
+def test_cli_commit_with_earlier_sorting_path(tmp_path: Path, capsys) -> None:
     (tmp_path / "zeta.txt").write_text("zeta")
     assert run_cli(["--repo", str(tmp_path), "init"]) == 0
     capsys.readouterr()
@@ -87,30 +50,21 @@ def test_cli_staged_commit_with_earlier_sorting_path(
     capsys.readouterr()
 
     (tmp_path / "alpha.txt").write_text("alpha")
-    assert run_cli(["--repo", str(tmp_path), "add", "alpha.txt"]) == 0
+    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "alpha", "alpha.txt"]) == 0
     capsys.readouterr()
-
-    assert (
-        run_cli(["--repo", str(tmp_path), "commit", "--staged", "-m", "alpha"]) == 0
-    )
-    commit_id = capsys.readouterr().out.strip()
-    assert commit_id
 
     assert run_cli(["--repo", str(tmp_path), "--json", "list"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert sorted(item["path"] for item in payload) == ["alpha.txt", "zeta.txt"]
 
 
-# ── B2: merge-aware ancestry ─────────────────────────────────────────────────
-
-
 def _build_diverged_and_merged(repo):
     base = _make_commit(repo, "base.txt", "base")
-    repo.store.write_branch_ref("feature", base)
-    repo.set_current_branch("feature")
+    repo.branch("feature")
+    repo.checkout("feature")
     feature_head = _make_commit(repo, "feat/feature.txt", "feature work")
 
-    repo.set_current_branch("main")
+    repo.checkout("main")
     main_head = _make_commit(repo, "main/main.txt", "main work")
     assert main_head != feature_head
 
@@ -132,15 +86,14 @@ def test_is_ancestor_traverses_merge_second_parent(tmp_path: Path) -> None:
 
 def test_fast_forward_onto_merge_commit_after_merge(tmp_path: Path) -> None:
     repo = create_repository(tmp_path)
-    _, feature_head, _, merge_commit = _build_diverged_and_merged(repo)
-
+    _, _, _, merge_commit = _build_diverged_and_merged(repo)
     assert repo.fast_forward_branch("feature", merge_commit, operation="test")
 
 
 def test_push_after_merge_transfers_merged_lineage(
-    tmp_path: Path, fake_s3_installer
+    tmp_path: Path, memory_remote
 ) -> None:
-    fake_s3_installer({})
+    memory_remote()
     remote = "s3://demo-bucket/repos/merge-push"
 
     repo_root = tmp_path / "repo"
@@ -152,50 +105,35 @@ def test_push_after_merge_transfers_merged_lineage(
     assert result.updated
 
     remote_repo = open_repository(remote, worktree=repo.root)
-    # `log` walks the full parent DAG, so every merged ancestor must be
-    # present on the remote after the push.
     for commit in repo.log("main"):
         assert remote_repo.store.object_exists("commit", commit.id), commit.id
     remote_state = remote_repo.store.read_branch_ref("main")
     assert remote_state is not None and remote_state.commit_id == merge_commit
 
 
-# ── Quoted filenames survive serialization and export ───────────────────────
-
-
-def test_staged_flow_with_quoted_filename(tmp_path: Path) -> None:
+def test_quoted_filename_round_trip(tmp_path: Path) -> None:
     repo = create_repository(tmp_path)
     weird = 'weird"name.txt'
     _make_commit(repo, "z.txt", "base")
+    _make_commit(repo, weird, "add quoted")
 
-    (tmp_path / weird).write_text("quoted")
-    _stage_add(repo, weird)
-    repo.commit("add quoted", staged_only=True)
-
-    tree_hash = repo.refs.read_commit(repo.head_commit()).tree
-    exported = repo.tree_writer.export_derived_manifest(tree_hash)
-    assert exported.exists()
-    assert repo.resolve_entry("main", weird) is not None
-    lines = exported.read_text(encoding="utf-8").splitlines()
-    assert any(json.loads(line)[1] == weird for line in lines)
-
-
-# ── Streaming three-way merge keeps global sort order ───────────────────────
+    entry = repo.resolve_entry("main", weird)
+    assert entry is not None and entry.path == weird
+    assert repo.cat("main", weird) == f"content-{weird}".encode()
 
 
 def test_three_way_merge_output_stays_sorted_at_both_ends(tmp_path: Path) -> None:
     repo = create_repository(tmp_path)
-    base = _make_commit(repo, "m/mid.txt", "base")
-    repo.store.write_branch_ref("theirs", base)
-    repo.set_current_branch("theirs")
+    _make_commit(repo, "m/mid.txt", "base")
+    repo.branch("theirs")
+    repo.checkout("theirs")
     _make_commit(repo, "a/a_first.txt", "theirs adds low path")
 
-    repo.set_current_branch("main")
+    repo.checkout("main")
     _make_commit(repo, "z/z_last.txt", "ours adds high path")
 
     result = repo.merge("theirs", "main")
-    entries = sorted(repo.resolve_entries("main"))
-    assert entries == [
+    assert sorted(repo.resolve_entries("main")) == [
         "a/a_first.txt",
         "m/mid.txt",
         "z/z_last.txt",
@@ -203,65 +141,25 @@ def test_three_way_merge_output_stays_sorted_at_both_ends(tmp_path: Path) -> Non
     assert result.commit_id
 
 
-# ── B6: S3 endpoint_url wiring ───────────────────────────────────────────────
+def test_endpoint_url_from_config_reaches_obstore(tmp_path: Path, monkeypatch) -> None:
+    captured: list[tuple[str, dict[str, Any]]] = []
+    mem = MemoryStore()
 
+    def recording_from_url(url: str, **kwargs: Any) -> MemoryStore:
+        captured.append((url, kwargs))
+        return mem
 
-def test_endpoint_url_from_config_reaches_s3_client(
-    tmp_path: Path, monkeypatch, fake_s3_installer
-) -> None:
-    captured: list[dict[str, Any]] = []
-    real_client = fake_s3_installer({})
+    monkeypatch.setattr("reflake.core.storage.from_url", recording_from_url)
 
-    def recording_client(service_name: str, **kwargs: Any):
-        captured.append(kwargs)
-        return real_client
+    (tmp_path / ".reflake").mkdir(parents=True)
+    ReflakeConfig(
+        remote_url="s3://demo-bucket/prefix",
+        endpoint_url="http://127.0.0.1:4566",
+    ).save(tmp_path)
 
-    monkeypatch.setattr("reflake.core.objects.boto3.client", recording_client)
-
-    from reflake.core.config import init_config
-
-    config = init_config(
-        tmp_path,
-        backend="s3",
-        s3_bucket="demo-bucket",
-        s3_endpoint_url="http://127.0.0.1:4566",
-    )
-    config.save(tmp_path)
-
-    create_repository(tmp_path)
-    assert captured, "expected a boto3 client to be constructed"
-    assert captured[-1].get("endpoint_url") == "http://127.0.0.1:4566"
-
-
-# ── Batch transfer backend API ───────────────────────────────────────────────
-
-
-def test_batch_transfer_backend_capabilities() -> None:
-    assert S3BlobTransferBackend().supports_batch() is False
-    assert S5CmdBlobTransferBackend().supports_batch() is True
-
-
-def test_transfer_on_boto3_backend_uploads_each_item(tmp_path: Path) -> None:
-    from reflake.core.objects.backends import TransferItem, TransferPlan
-
-    class RecordingBackend(S3BlobTransferBackend):
-        def __init__(self) -> None:
-            super().__init__(client=object())
-            self.uploads: list[tuple[str, str]] = []
-
-        def upload(self, local_path: str, remote_uri: str, *, if_not_exists=False):
-            self.uploads.append((local_path, remote_uri))
-
-    backend = RecordingBackend()
-    plan = TransferPlan(
-        direction="upload",
-        items=(
-            TransferItem(kind="blob", object_id="k1", local_path="a",
-                         remote_uri="s3://b/k1"),
-            TransferItem(kind="blob", object_id="k2", local_path="c",
-                         remote_uri="s3://b/k2"),
-        ),
-    )
-    transferred = backend.transfer(plan)
-    assert transferred == 2
-    assert backend.uploads == [("a", "s3://b/k1"), ("c", "s3://b/k2")]
+    open_repository(tmp_path)
+    assert captured
+    url, kwargs = captured[-1]
+    assert url == "s3://demo-bucket"
+    assert kwargs.get("endpoint") == "http://127.0.0.1:4566"
+    assert kwargs.get("allow_http") is True

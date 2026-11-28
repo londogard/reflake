@@ -1,3 +1,5 @@
+"""Configuration (``config.json``) & shared repository policy (``repo.json``)."""
+
 from __future__ import annotations
 
 import json
@@ -6,247 +8,126 @@ from pathlib import Path
 import pytest
 
 from reflake.cli import run_cli
+from reflake.core import open_repository
 from reflake.core.config import (
     CURRENT_FORMAT_VERSION,
-    BaseConfig,
-    LocalConfig,
+    DEFAULT_GC_GRACE_SECONDS,
     ReflakeConfig,
-    S3Config,
-    init_config,
+    RepoFormat,
 )
 from reflake.core.repository import ReflakeRepository, init_repository
 
 
-def test_config_init_via_cli_creates_config_file(tmp_path: Path, capsys) -> None:
+def test_init_creates_config_and_repo_format(tmp_path: Path, capsys) -> None:
     (tmp_path / "test.txt").write_text("data")
     assert run_cli(["--repo", str(tmp_path), "init"]) == 0
     capsys.readouterr()
-    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "init"]) == 0
-    capsys.readouterr()
 
-    config = BaseConfig.load(tmp_path)
-    assert isinstance(config, LocalConfig)
-    assert config.dataset_root == str(tmp_path)
-    assert config.default_branch == "main"
+    config = ReflakeConfig.load(tmp_path)
+    assert config is not None
+    assert config.backend == "local"
+    assert config.gc_grace_seconds == DEFAULT_GC_GRACE_SECONDS
+
+    fmt = RepoFormat.parse((tmp_path / ".reflake" / "repo.json").read_bytes())
+    assert fmt.default_branch == "main"
+    assert fmt.identity == "content"
+    assert fmt.format_version == CURRENT_FORMAT_VERSION
 
 
-def test_config_init_s3_via_cli(tmp_path: Path, capsys) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "test.txt").write_text("data")
-
-    assert run_cli(["--repo", str(repo), "init"]) == 0
-    capsys.readouterr()
+def test_init_with_remote_url_saves_config(
+    tmp_path: Path, memory_remote, capsys
+) -> None:
+    memory_remote()
+    repo_dir = tmp_path / "repo"
     assert (
         run_cli(
             [
                 "--repo",
-                str(repo),
-                "config",
+                str(repo_dir),
                 "init",
-                "--backend",
-                "s3",
-                "--s3-bucket",
-                "my-bucket",
-                "--s3-prefix",
-                "datasets/my-repo",
+                "--remote",
+                "s3://demo-bucket/datasets/my-repo",
+                "--endpoint",
+                "http://localhost:9000",
             ]
         )
         == 0
     )
-    out = capsys.readouterr().out.strip()
-    assert "Config initialized" in out
+    capsys.readouterr()
 
-    config = BaseConfig.load(repo)
-    assert isinstance(config, S3Config)
-    assert config.bucket == "my-bucket"
-    assert config.prefix == "datasets/my-repo"
+    config = ReflakeConfig.load(repo_dir)
+    assert config is not None
+    assert config.backend == "remote"
+    assert config.remote_url == "s3://demo-bucket/datasets/my-repo"
+    assert config.endpoint_url == "http://localhost:9000"
 
 
-def test_config_list_via_cli(tmp_path: Path, capsys) -> None:
-    (tmp_path / "f.txt").write_text("x")
+def test_config_list_and_set_via_cli(tmp_path: Path, capsys) -> None:
     assert run_cli(["--repo", str(tmp_path), "init"]) == 0
     capsys.readouterr()
-    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "init"]) == 0
-    capsys.readouterr()
 
-    assert run_cli(["--repo", str(tmp_path), "config", "list"]) == 0
+    assert run_cli(["--repo", str(tmp_path), "--json", "config", "list"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["backend"] == "local"
-    assert payload["dataset_root"] == str(tmp_path)
     assert payload["default_branch"] == "main"
-    assert "s3" not in payload
-
-
-def test_config_get_subcommand_is_removed(tmp_path: Path) -> None:
-    (tmp_path / "f.txt").write_text("x")
-    assert run_cli(["--repo", str(tmp_path), "init"]) == 0
-    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "init"]) == 0
-
-    # Unknown subcommand is a usage error → exit 1 (2 is reserved for
-    # retryable conflicts).
-    assert run_cli(["--repo", str(tmp_path), "config", "get", "backend"]) == 1
-
-
-def test_config_set_via_cli(tmp_path: Path, capsys) -> None:
-    (tmp_path / "f.txt").write_text("x")
-    assert run_cli(["--repo", str(tmp_path), "init"]) == 0
-    capsys.readouterr()
-    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "init"]) == 0
-    capsys.readouterr()
+    assert payload["identity"] == "content"
+    assert payload["remote_url"] is None
 
     assert (
         run_cli(["--repo", str(tmp_path), "config", "set", "default_branch", "develop"])
         == 0
     )
-    out = capsys.readouterr().out.strip()
-    assert "default_branch=develop" in out
+    assert "default_branch = develop" in capsys.readouterr().out
 
-    config = BaseConfig.load(tmp_path)
-    assert config is not None
-    assert config.default_branch == "develop"
-
-
-def test_config_no_config_error(tmp_path: Path, capsys) -> None:
-    empty = tmp_path / "empty"
-    empty.mkdir()
-
-    assert run_cli(["--repo", str(empty), "config", "list"]) == 1
-    stderr = capsys.readouterr().err
-    assert "No config found" in stderr
-
-
-def test_validate_config_rejects_missing_dataset_root(tmp_path: Path) -> None:
-    try:
-        LocalConfig(dataset_root="", default_branch="main")
-        pytest.fail("Should have raised")
-    except ValueError as e:
-        assert "dataset_root" in str(e)
-
-
-def test_validate_config_rejects_empty_bucket_for_s3(tmp_path: Path) -> None:
-    try:
-        S3Config(
-            dataset_root=str(tmp_path),
-            default_branch="main",
-            bucket="",
-            prefix="",
-        )
-        pytest.fail("Should have raised")
-    except ValueError as e:
-        assert "bucket" in str(e)
-
-
-def test_config_init_idempotent(tmp_path: Path, capsys) -> None:
-    (tmp_path / "f.txt").write_text("x")
-    assert run_cli(["--repo", str(tmp_path), "init"]) == 0
-    capsys.readouterr()
-    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "init"]) == 0
-    capsys.readouterr()
-
-    config_path = tmp_path / ".reflake" / "config.json"
-    assert config_path.exists()
-
-    init_config(tmp_path, backend="local")
-    assert config_path.exists()
-    config = BaseConfig.load(tmp_path)
-    assert isinstance(config, LocalConfig)
-
-
-def test_config_set_s3_bucket_and_list(tmp_path: Path, capsys) -> None:
-    (tmp_path / "f.txt").write_text("x")
-    assert run_cli(["--repo", str(tmp_path), "init"]) == 0
-    capsys.readouterr()
-    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "init"]) == 0
+    assert (
+        run_cli(["--repo", str(tmp_path), "config", "set", "identity", "pointer"]) == 0
+    )
     capsys.readouterr()
 
     assert (
-        run_cli(
-            ["--repo", str(tmp_path), "config", "set", "s3.bucket", "my-bucket"]
-        )
+        run_cli(["--repo", str(tmp_path), "config", "set", "gc_grace_seconds", "3600"])
         == 0
     )
     capsys.readouterr()
 
-    assert run_cli(["--repo", str(tmp_path), "config", "list"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["bucket"] == "my-bucket"
+    loaded_cfg = ReflakeConfig.load(tmp_path)
+    assert loaded_cfg is not None
+    assert loaded_cfg.gc_grace_seconds == 3600
+
+    reopened = open_repository(tmp_path)
+    assert reopened.repo_format is not None
+    assert reopened.repo_format.default_branch == "develop"
+    assert reopened.identity_mode == "pointer"
 
 
-def test_config_default_format_version(tmp_path: Path) -> None:
-    config = LocalConfig(dataset_root=str(tmp_path))
-    assert config.format_version == CURRENT_FORMAT_VERSION
-
-
-def test_config_serialize_includes_format_version(tmp_path: Path) -> None:
-    config = LocalConfig(dataset_root=str(tmp_path))
-    config.save(tmp_path)
-    raw = json.loads((tmp_path / ".reflake" / "config.json").read_text("utf-8"))
-    assert raw["format_version"] == CURRENT_FORMAT_VERSION
+def test_config_and_format_reject_invalid_values() -> None:
+    with pytest.raises(ValueError, match="identity"):
+        RepoFormat(identity="invalid")
+    with pytest.raises(ValueError, match="newer"):
+        RepoFormat(format_version=CURRENT_FORMAT_VERSION + 1)
+    with pytest.raises(ValueError, match="no longer supported"):
+        RepoFormat(format_version=1)
+    with pytest.raises(ValueError, match="gc_grace_seconds"):
+        ReflakeConfig(gc_grace_seconds=-1)
+    with pytest.raises(ValueError, match="remote_url"):
+        ReflakeConfig(remote_url="/not/a/uri")
 
 
 def test_repo_rejects_unsupported_format_version(tmp_path: Path) -> None:
     init_repository(tmp_path)
-    config_path = tmp_path / ".reflake" / "config.json"
-    config = json.loads(config_path.read_text("utf-8"))
-    config["format_version"] = CURRENT_FORMAT_VERSION + 1
-    config_path.write_text(json.dumps(config, indent=2) + "\n", "utf-8")
-    try:
+    fmt_path = tmp_path / ".reflake" / "repo.json"
+    data = json.loads(fmt_path.read_text("utf-8"))
+    data["format_version"] = CURRENT_FORMAT_VERSION + 1
+    fmt_path.write_text(json.dumps(data), "utf-8")
+
+    with pytest.raises(ValueError, match="newer"):
         ReflakeRepository(tmp_path)
-        pytest.fail("Should have raised")
-    except ValueError as e:
-        assert "newer" in str(e)
-
-
-def test_config_missing_format_version_defaults_to_current(tmp_path: Path) -> None:
-    (tmp_path / ".reflake").mkdir()
-    (tmp_path / ".reflake" / "config.json").write_text(
-        json.dumps(
-            {
-                "backend": "local",
-                "dataset_root": str(tmp_path),
-                "default_branch": "main",
-            }
-        )
-    )
-    config = BaseConfig.load(tmp_path)
-    assert config is not None
-    assert config.format_version == CURRENT_FORMAT_VERSION
-
-
-def test_validate_config_rejects_future_format() -> None:
-    try:
-        LocalConfig(format_version=CURRENT_FORMAT_VERSION + 1, dataset_root="/tmp")
-        pytest.fail("Should have raised")
-    except ValueError as e:
-        msg = str(e)
-        assert "newer" in msg and "upgrade reflake" in msg
-
-
-def test_validate_config_rejects_unsupported_old_format() -> None:
-    try:
-        LocalConfig(format_version=0, dataset_root="/tmp")
-        pytest.fail("Should have raised")
-    except ValueError as e:
-        msg = str(e)
-        assert "no longer supported" in msg and "Recreate the repository" in msg
 
 
 def test_config_save_and_load_roundtrip(tmp_path: Path) -> None:
-    original: ReflakeConfig = S3Config(
-        dataset_root=str(tmp_path),
-        default_branch="develop",
-        bucket="b",
-        prefix="p",
-        endpoint_url="https://minio.example.com",
+    original = ReflakeConfig(
+        remote_url="gs://bucket/prefix",
+        endpoint_url="https://storage.example.com",
+        gc_grace_seconds=3600,
     )
     original.save(tmp_path)
-
-    loaded = BaseConfig.load(tmp_path)
-    assert isinstance(loaded, S3Config)
-    assert loaded.dataset_root == str(tmp_path)
-    assert loaded.default_branch == "develop"
-    assert isinstance(loaded, S3Config)
-    assert loaded.bucket == "b"
-    assert loaded.prefix == "p"
-    assert loaded.endpoint_url == "https://minio.example.com"
+    assert ReflakeConfig.load(tmp_path) == original

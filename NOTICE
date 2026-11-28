@@ -1,9 +1,8 @@
 Reflake
-Copyright (C) 2026 Hampus Londögård
+Copyright 2026 Hampus Londögård
 
-Reflake is distributed under the GNU Affero General Public License v3.0 or later.
-Please preserve this notice, the LICENSE file, and the project copyright notices
-when redistributing Reflake or modified versions of it.
+Licensed under the Apache License, Version 2.0 (the "License").
+See LICENSE for the full license text.
 
 Organizations that depend on Reflake are encouraged to sponsor ongoing
 maintenance and development:

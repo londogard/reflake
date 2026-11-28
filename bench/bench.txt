@@ -1,22 +1,15 @@
-[SCALE TEST] Performance Summary:
-  Generate 1M files:       151.99s (6579 files/sec)
-  Commit + tree build:     52.33s (19108 files/sec)
-  Single lookup:           10.580ms
-  Prefix list (200):       4.811ms
-  Bulk metadata (200):     0.037ms
-  Cached prefix list:      5.057ms
+Reflake v0.8.0 reproducible scale harness (`scripts/bench_scale.py`, Python 3.12.11, 8 CPUs):
 
-[SCALE TEST] Performance Summary (v2 tree model)
+10,000 files across 200 directories:
+  commit (cold):         2.34 s   (201 tree objects)
+  commit (no-op):        0.12 s   (0 tree writes)
+  status (clean):        0.116 s
+  lookup (cold):         0.899 ms (2 node reads)
+  prefix listing (cold): 1.077 ms (2 node reads)
 
-Targets (docs/architecture.md §3 — lock into the 1M-file S3 scale test):
-  Exact-path lookup, warm (cached tree prefixes):  < 20 ms
-  Exact-path lookup, cold worst case (depth GETs):  <= ~200 ms
-  Prefix listing, 200 files (cold):                 < 50 ms
-  Prefix listing, 10k files (cold):                 < 300 ms
-  Derived-manifest point lookup:                    < 10 ms
-
-Measured locally (200k files, meta mode, 2026-08-05):
-  Commit + tree build:       4.14s (48283 files/sec)
-
-Previous v1 measurement (stale — pre-Merkle-tree commit path):
-  Commit + manifest:       62.11s (16101 files/sec)  @ 1M files (S3 scale test)
+10,000 files in 1 flat directory (256-hash-bucketed, fanout 2,048):
+  commit (cold):         2.65 s   (258 tree objects)
+  commit (no-op):        0.15 s   (0 tree writes)
+  status (clean):        0.155 s
+  lookup (cold):         1.120 ms (3 node reads: root + dir + 1 bucket)
+  prefix listing (cold): 82.100 ms (258 node reads: root + dir + 256 buckets)

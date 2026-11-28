@@ -1,0 +1,112 @@
+name: "Reflake Dataset Diff"
+description: "Post serverless dataset, byte-size, pointer-drift, and ranged Parquet row/schema diffs on Pull Requests."
+author: "Hampus Londögård"
+branding:
+  icon: "database"
+  color: "blue"
+
+inputs:
+  repo:
+    description: "Repository directory or remote object-store URI (s3://, gs://, az://)."
+    required: true
+  base:
+    description: "Base ref (branch, tag, or commit ID)."
+    required: false
+    default: "main"
+  head:
+    description: "Head ref (branch, tag, or commit ID) to compare against base."
+    required: true
+  endpoint:
+    description: "Optional custom S3-compatible endpoint URL (MinIO, Cloudflare R2, etc.)."
+    required: false
+    default: ""
+  drift-check:
+    description: "Verify whether external pointer entries drifted on head ('true' or 'false')."
+    required: false
+    default: "false"
+  comment-pr:
+    description: "Create or update a sticky Pull Request comment when running on pull_request ('true' or 'false')."
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to post/update PR comments."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  markdown:
+    description: "Rendered GitHub-Flavored Markdown dataset diff report."
+    value: ${{ steps.diff.outputs.markdown }}
+  total-changes:
+    description: "Total number of added, modified, and removed files."
+    value: ${{ steps.diff.outputs.total_changes }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v4
+
+    - name: Generate Reflake dataset diff (single pass)
+      id: diff
+      shell: bash
+      env:
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_ENDPOINT: ${{ inputs.endpoint }}
+        INPUT_DRIFT: ${{ inputs.drift-check }}
+      run: |
+        set -euo pipefail
+        export REPORT_FILE="${RUNNER_TEMP}/reflake-diff.md"
+
+        TOTAL="$(uv run --project "${GITHUB_ACTION_PATH}" --with pyarrow python -c '
+        import os
+        from pathlib import Path
+        from reflake import open_repository
+
+        endpoint = os.environ.get("INPUT_ENDPOINT") or None
+        drift = os.environ.get("INPUT_DRIFT", "").lower() == "true"
+        with open_repository(os.environ["INPUT_REPO"], endpoint_url=endpoint, must_exist=True) as repo:
+            summary = repo.diff_summary(
+                os.environ["INPUT_BASE"],
+                os.environ["INPUT_HEAD"],
+                drift_check=drift,
+            )
+        Path(os.environ["REPORT_FILE"]).write_text(summary.to_markdown(), encoding="utf-8")
+        print(summary.total_changes)
+        ' )"
+
+        cat "${REPORT_FILE}" >> "${GITHUB_STEP_SUMMARY}"
+        echo "total_changes=${TOTAL}" >> "${GITHUB_OUTPUT}"
+        {
+          echo "markdown<<REFLAKE_EOF"
+          cat "${REPORT_FILE}"
+          echo "REFLAKE_EOF"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Post or update sticky Pull Request comment
+      if: ${{ inputs.comment-pr == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO_SLUG: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        MARKER="<!-- reflake-dataset-diff -->"
+        BODY_FILE="$(mktemp)"
+        {
+          echo "${MARKER}"
+          cat "${RUNNER_TEMP}/reflake-diff.md"
+        } > "${BODY_FILE}"
+
+        EXISTING_ID="$(gh api "repos/${REPO_SLUG}/issues/${PR_NUMBER}/comments" \
+          --paginate --jq ".[] | select(.body | startswith(\"${MARKER}\")) | .id" | head -n 1 || true)"
+
+        if [[ -n "${EXISTING_ID}" ]]; then
+          gh api --method PATCH "repos/${REPO_SLUG}/issues/comments/${EXISTING_ID}" \
+            -F "body=@${BODY_FILE}" >/dev/null
+        else
+          gh pr comment "${PR_NUMBER}" --repo "${REPO_SLUG}" --body-file "${BODY_FILE}" >/dev/null
+        fi

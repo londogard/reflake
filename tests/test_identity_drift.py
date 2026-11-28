@@ -1,10 +1,8 @@
-"""Pointer drift detection (`identity verify --drift`) and source client threading."""
+"""Pointer drift detection (`identity verify --drift`) and obstore source access."""
 
 from __future__ import annotations
 
 from pathlib import Path
-
-import pytest
 
 from reflake.cli import run_cli
 from reflake.core import create_repository, open_repository
@@ -23,7 +21,9 @@ def test_verify_drift_detects_changed_local_source(tmp_path: Path, capsys) -> No
             [
                 "--repo",
                 str(repo_root),
-                "add",
+                "commit",
+                "-m",
+                "pointer",
                 "--identity",
                 "pointer",
                 "--as",
@@ -33,14 +33,12 @@ def test_verify_drift_detects_changed_local_source(tmp_path: Path, capsys) -> No
         )
         == 0
     )
-    assert (
-        run_cli(["--repo", str(repo_root), "commit", "--staged", "-m", "pointer"]) == 0
-    )
     capsys.readouterr()
 
     repo = create_repository(str(repo_root))
     clean = repo.verify(drift_check=True)
     assert clean.drifted_paths == []
+    assert clean.candidate_entries == 1
 
     source.write_text("v2-changed-size")
     drifted = repo.verify(drift_check=True)
@@ -50,42 +48,30 @@ def test_verify_drift_detects_changed_local_source(tmp_path: Path, capsys) -> No
     exit_code = run_cli(["--repo", str(repo_root), "identity", "verify", "--drift"])
     captured = capsys.readouterr()
     assert exit_code == 1
-    assert "drifted" in captured.err
-    # Nothing was written by the audit.
+    assert "drifted" in captured.err.lower()
     assert repo.head_commit() == drifted.commit_id
 
 
-def test_s3_source_access_uses_repository_client(
-    tmp_path: Path,
-    fake_s3_installer,
-    monkeypatch: pytest.MonkeyPatch,
+def test_remote_pointer_uses_etag_and_detects_drift(
+    tmp_path: Path, memory_remote
 ) -> None:
-    """An S3-backed repo must reuse its configured client for source access."""
-    client = fake_s3_installer({"source.txt": b"payload"})
-    monkeypatch.setattr(
-        "reflake.core.objects.source.build_s3_client",
-        lambda *args, **kwargs: pytest.fail(
-            "source access created a default boto3 client instead of "
-            "reusing the repository client"
-        ),
-    )
+    """Remote pointer imports record the object's ETag and detect mutations via HEAD."""
+    hub = memory_remote({"source.txt": b"payload"})
 
     repo = open_repository(
         "s3://demo-bucket/repos/source-threading",
-        s3_client=client,
         worktree=tmp_path,
     )
-    repo.add(["s3://demo-bucket/source.txt"], identity_mode="pointer")
-    commit_id = repo.commit("pointer import")
+    commit_id = repo.commit(
+        "pointer import", ["s3://demo-bucket/source.txt"], identity_mode="pointer"
+    )
 
     entry = repo.store.lookup_entry(repo.read_commit(commit_id).tree, "source.txt")
     assert entry is not None
     assert entry.identity_mode == "pointer"
-    assert entry.source_etag, "pointer entries from S3 must record the source ETag"
+    assert entry.source_etag, "pointer entries from object storage must record ETag"
 
     # Overwrite the source: metadata-only drift check catches it.
-    client.put_object(
-        Bucket="demo-bucket", Key="source.txt", Body=b"a much longer payload"
-    )
+    hub.put("s3://demo-bucket/source.txt", b"a much longer payload")
     report = repo.verify(drift_check=True)
     assert report.drifted_paths == ["source.txt"]

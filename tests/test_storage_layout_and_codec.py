@@ -1,36 +1,22 @@
-"""Tests for storage refactors: key-space unification, entry codec, staged
-overlay replacement, and branch-snapshot relocation."""
+"""Tests for unified entry codec, object key layout, and TreeWriter splicing."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
+import pytest
+
+from reflake.cli import run_cli
 from reflake.core import create_repository
-from reflake.core.entry_codec import (
-    Entry,
-    decode_leaf,
-    encode_leaf,
-    leaf_kind_for,
-)
-from reflake.core.layout import object_relative_key
-from reflake.core.objects.tree import parse_tree_object
+from reflake.core.config import object_relative_key
+from reflake.core.models import Entry, decode_leaf, leaf_kind_for
+from reflake.core.tree import TreeWriter, parse_tree_object
 
 DIGEST = "a" * 64
-FOOTER = "b" * 64
 
 
-def _make_commit(repo, name: str, message: str) -> str:
-    path = repo.root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"content-{name}")
-    return repo.commit(message)
-
-
-# ── Unified leaf codec: one codec, two record types, identical bytes ───────
-
-
-def test_leaf_codec_round_trips_every_shape() -> None:
+def test_leaf_codec_round_trips_both_shapes() -> None:
     cases = [
         Entry(kind="b", path="f.txt", hash=DIGEST, size=1),
         Entry(
@@ -39,59 +25,18 @@ def test_leaf_codec_round_trips_every_shape() -> None:
             hash=DIGEST,
             size=1,
             source_uri="s3://bucket/key",
-        ),
-        Entry(
-            kind="bp",
-            path="f.parquet",
-            hash=DIGEST,
-            size=1,
-            footer=FOOTER,
-        ),
-        Entry(
-            kind="mp",
-            path="f.parquet",
-            hash=DIGEST,
-            size=1,
-            source_uri="file:///f.parquet",
-            footer=FOOTER,
+            source_etag="etag-1",
         ),
     ]
     for record in cases:
-        line = encode_leaf(record)
+        line = record.serialize()
         assert decode_leaf(line) == record
 
 
-def test_manifest_and_tree_serializations_agree() -> None:
-    entry = Entry(
-        path="dir/f.parquet",
-        kind="mp",
-        hash=DIGEST,
-        size=7,
-        source_uri="file:///dir/f.parquet",
-        footer=FOOTER,
-    )
-    tree_entry = Entry(
-        path="f.parquet",
-        kind="mp",
-        hash=DIGEST,
-        size=7,
-        source_uri="file:///dir/f.parquet",
-        footer=FOOTER,
-    )
-    # Same leaf payload modulo the name field: bodies match exactly.
-    assert entry.serialize().split(",", 2)[2] == tree_entry.serialize().split(",", 2)[2]
-    parsed = Entry.parse(tree_entry.serialize())
-    assert parsed == tree_entry
-    manifest_round_trip = Entry.parse(entry.serialize())
-    assert manifest_round_trip == entry
-
-
 def test_subtree_lines_reject_leaf_fields() -> None:
-    import pytest
-
     with pytest.raises(ValueError, match="Subtree entries only carry"):
         Entry(path="d", kind="t", hash=DIGEST, size=5)
-    with pytest.raises(ValueError, match="Blob-backed entries cannot carry source_uri"):
+    with pytest.raises(ValueError, match="Blob-backed entries cannot carry source"):
         Entry(
             path="f.txt",
             kind="b",
@@ -102,10 +47,8 @@ def test_subtree_lines_reject_leaf_fields() -> None:
 
 
 def test_leaf_kind_derivation_is_single_sourced() -> None:
-    assert leaf_kind_for("content", has_footer=False) == "b"
-    assert leaf_kind_for("content", has_footer=True) == "bp"
-    assert leaf_kind_for("pointer", has_footer=False) == "m"
-    assert leaf_kind_for("pointer", has_footer=True) == "mp"
+    assert leaf_kind_for("content") == "b"
+    assert leaf_kind_for("pointer") == "m"
 
 
 def test_tree_object_round_trip_with_mixed_entries() -> None:
@@ -124,67 +67,47 @@ def test_tree_object_round_trip_with_mixed_entries() -> None:
     assert parse_tree_object(payload) == entries
 
 
-# ── Key-space: one mapping drives both adapters' layouts ────────────────────
-
-
 def test_object_relative_key_matches_physical_layout() -> None:
     digest = "ab" + "c" * 62
     assert object_relative_key("blob", digest) == f"blobs/ab/{'c' * 62}"
     assert object_relative_key("commit", "f" * 64) == f"commits/{'f' * 64}.json"
     assert object_relative_key("tree", "e" * 64) == f"trees/{'e' * 64}"
-    assert object_relative_key("footer", "d" * 64) == f"footers/{'d' * 64}"
     assert object_relative_key("ref", "main") == "refs/heads/main"
 
 
 def test_empty_object_id_yields_directory_prefix() -> None:
-    """Regression: empty ids must not produce ``blobs/.`` or ``commits/.json``.
-
-    Listings (GC's existence source, sync inventory) build prefixes from an
-    empty object id; the malformed prefixes silently listed nothing, so S3
-    GC could never see blobs or commits.
-    """
     assert object_relative_key("blob", "") == "blobs/"
     assert object_relative_key("commit", "") == "commits/"
     assert object_relative_key("tree", "") == "trees/"
-    assert object_relative_key("footer", "") == "footers/"
     assert object_relative_key("ref", "") == "refs/heads/"
 
 
 def test_local_store_paths_derive_from_key_space(tmp_path: Path) -> None:
     repo = create_repository(tmp_path)
-    commit_id = _make_commit(repo, "x.txt", "base")
+    (tmp_path / "x.txt").write_text("base")
+    commit_id = repo.commit("base")
 
-    assert repo.store.blob_path("0" * 64) == tmp_path / ".reflake/blobs/00" / ("0" * 62)
-    assert repo.store.commit_path(commit_id) == (
+    assert repo.store.blob_path("0" * 64) == tmp_path / ".reflake/blobs/00" / ("0" * 62)  # type: ignore[attr-defined]
+    assert repo.store.object_path("commit", commit_id) == (  # type: ignore[attr-defined]
         tmp_path / ".reflake" / f"commits/{commit_id}.json"
     )
     tree_hash = repo.read_commit(commit_id).tree
-    assert (
-        repo.store.tree_path(tree_hash) == tmp_path / ".reflake" / "trees" / tree_hash
+    assert repo.store.object_path("tree", tree_hash) == (  # type: ignore[attr-defined]
+        tmp_path / ".reflake" / "trees" / tree_hash
     )
 
 
-# ── Staged overlay replaces entries in place ────────────────────────────────
-
-
-def test_overlay_staged_uses_stream_merge_for_replacement(tmp_path: Path) -> None:
+def test_splice_tree_replaces_entry_in_place(tmp_path: Path) -> None:
     repo = create_repository(tmp_path)
     (tmp_path / "b.txt").write_text("old")
     repo.commit("base")
-    head_tree = repo.read_commit(repo.head_commit()).tree
+    head = repo.head_commit()
+    assert head is not None
+    head_tree = repo.read_commit(head).tree
 
-    from reflake.core.services.tree import TreeWriter
-
-    writer = TreeWriter(
-        store=repo.store, refs=repo.refs, client_state=repo.client_state
-    )
-    replacement = Entry(
-        path="b.txt",
-        kind="b",
-        hash="1" * 64,
-        size=3,
-    )
-    new_tree = writer.overlay_staged(
+    writer = TreeWriter(store=repo.store, refs=repo.refs)
+    replacement = Entry(path="b.txt", kind="b", hash="1" * 64, size=3)
+    new_tree = writer.splice_tree(
         parent_tree=head_tree,
         additions=[replacement],
         removed_prefixes=set(),
@@ -194,25 +117,7 @@ def test_overlay_staged_uses_stream_merge_for_replacement(tmp_path: Path) -> Non
     assert entries["b.txt"].hash == "1" * 64
 
 
-# ── Branch snapshots live outside the shared refs namespace ────────────────
-
-
-def test_branch_snapshots_relocated_out_of_refs_heads(tmp_path: Path) -> None:
-    repo = create_repository(tmp_path)
-    _make_commit(repo, "a.txt", "base")
-    repo.refs.client_state.write_branch_snapshot("main", commit_id=repo.head_commit())
-
-    snapshot = tmp_path / ".reflake/state/branch-snapshots/main.json"
-    assert snapshot.exists()
-    heads_dir = tmp_path / ".reflake/refs/heads"
-    assert [path.name for path in heads_dir.iterdir()] == ["main"]
-
-    assert sorted(repo.store.iter_branches()) == ["main"]
-
-
-def test_staged_flow_end_to_end_after_refactors(tmp_path: Path, capsys) -> None:
-    from reflake.cli import run_cli
-
+def test_cli_commit_and_branches_json(tmp_path: Path, capsys) -> None:
     (tmp_path / "z.txt").write_text("z")
     assert run_cli(["--repo", str(tmp_path), "init"]) == 0
     capsys.readouterr()
@@ -220,11 +125,9 @@ def test_staged_flow_end_to_end_after_refactors(tmp_path: Path, capsys) -> None:
     capsys.readouterr()
 
     (tmp_path / "a.txt").write_text("a")
-    assert run_cli(["--repo", str(tmp_path), "--json", "add", "a.txt"]) == 0
-    capsys.readouterr()
-    assert run_cli(["--repo", str(tmp_path), "commit", "--staged", "-m", "a"]) == 0
+    assert run_cli(["--repo", str(tmp_path), "commit", "-m", "a", "a.txt"]) == 0
     capsys.readouterr()
 
     assert run_cli(["--repo", str(tmp_path), "--json", "branches"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert [item["branch"] for item in payload] == ["main"]
+    assert [item["branch"] for item in payload["branches"]] == ["main"]

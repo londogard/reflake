@@ -1,54 +1,30 @@
-"""Reflake: serverless, object-storage-first data versioning.
-
-The package root exports only the **stable public surface** documented in
-the README:
-
-- construction: ``init_repository`` / ``create_repository`` / ``open_repository``
-- repository: ``ReflakeRepository``
-- reads: ``ReflakeFileSystem`` / ``ReflakeURI``
-- sync: ``push`` / ``pull`` / ``fetch``
-- data types returned by those APIs
-- errors: ``ReflakeError`` and subclasses
-
-Everything else (stores, codecs, tree writers, pruning internals) lives in
-``reflake.core`` and carries no stability guarantee — import it explicitly
-when you need it, and expect it to move between minors.
-"""
+"""Reflake: serverless, object-storage-first data versioning."""
 
 from .cli import main
 from .core import (
-    BlobIntegrityError,
     CommitId,
     CommitObject,
     CommitStats,
-    CorruptCommitError,
+    ConflictError,
     DiffEntry,
-    EmptyBranchError,
-    FetchResult,
+    DiffSummary,
+    FsckResult,
     GcResult,
-    MergeConflictError,
+    IntegrityError,
     MergeResult,
     MoveResult,
-    NonFastForwardError,
-    NotARepositoryError,
-    ObjectMissingError,
-    OptimisticLockError,
-    PreconditionFailedError,
-    PullResult,
-    PushResult,
-    RefConflictError,
+    NotFoundError,
+    ParquetFileDiff,
     ReflakeError,
     ReflakeRepository,
     RemoveResult,
     ResetResult,
-    SourceNotFoundError,
-    StageStatus,
-    StorageUnavailableError,
-    TransferEndpointError,
-    UnknownCommitError,
-    UnknownRefError,
+    SquashResult,
+    StorageError,
+    SyncResult,
+    Transaction,
     VerifyResult,
-    WorktreeStaleError,
+    WorktreeStatus,
     create_repository,
     fetch,
     init_repository,
@@ -57,7 +33,6 @@ from .core import (
     push,
 )
 
-#: Names that need an optional extra (`reflake[vfs]`), resolved on first use.
 _LAZY_NAMES = frozenset({"ReflakeFileSystem", "ReflakeURI"})
 
 
@@ -73,51 +48,36 @@ def __getattr__(name: str) -> object:
 
 
 __all__ = [
-    # construction / repository
-    "init_repository",
-    "create_repository",
-    "open_repository",
-    "ReflakeRepository",
-    # reads
-    "ReflakeFileSystem",
-    "ReflakeURI",
-    # sync
-    "push",
-    "pull",
-    "fetch",
-    # types returned by the API
     "CommitId",
     "CommitObject",
     "CommitStats",
+    "ConflictError",
     "DiffEntry",
-    "StageStatus",
-    "MergeResult",
-    "ResetResult",
-    "RemoveResult",
-    "MoveResult",
+    "DiffSummary",
+    "FsckResult",
     "GcResult",
-    "VerifyResult",
-    "FetchResult",
-    "PullResult",
-    "PushResult",
-    # errors
+    "IntegrityError",
+    "MergeResult",
+    "MoveResult",
+    "NotFoundError",
+    "ParquetFileDiff",
     "ReflakeError",
-    "RefConflictError",
-    "NonFastForwardError",
-    "UnknownRefError",
-    "WorktreeStaleError",
-    "UnknownCommitError",
-    "EmptyBranchError",
-    "BlobIntegrityError",
-    "ObjectMissingError",
-    "StorageUnavailableError",
-    "TransferEndpointError",
-    "MergeConflictError",
-    "NotARepositoryError",
-    "OptimisticLockError",
-    "PreconditionFailedError",
-    "SourceNotFoundError",
-    "CorruptCommitError",
-    # CLI entry point (the `reflake` console script)
+    "ReflakeFileSystem",
+    "ReflakeRepository",
+    "ReflakeURI",
+    "RemoveResult",
+    "ResetResult",
+    "SquashResult",
+    "StorageError",
+    "SyncResult",
+    "Transaction",
+    "VerifyResult",
+    "WorktreeStatus",
+    "create_repository",
+    "fetch",
+    "init_repository",
     "main",
+    "open_repository",
+    "pull",
+    "push",
 ]

@@ -38,14 +38,13 @@ def test_structural_budgets_hold(tmp_path: Path) -> None:
     assert result.tree_objects == 201  # root + one node per directory
 
 
-def test_flat_directory_reads_one_shard(tmp_path: Path) -> None:
-    """A 10k-entry directory shards into 5 nodes; a lookup reads one."""
+def test_flat_directory_reads_one_bucket(tmp_path: Path) -> None:
+    """A 10k-entry directory hash-buckets into <=256 buckets; lookup reads 1."""
     result = bench_scale.run(10_000, 1, keep=tmp_path)
 
     assert result.problems == [], result.problems
-    assert result.lookup_cold_node_reads == 3  # root + directory + shard
-    # Listing the directory must read all five shard bodies.
-    assert result.prefix_cold_node_reads == 7
+    assert result.lookup_cold_node_reads == 3  # root + directory + 1 hash bucket
+    assert result.prefix_cold_node_reads <= 258  # root + dir + <=256 buckets
 
 
 def test_wall_clock_caps(tmp_path: Path) -> None:

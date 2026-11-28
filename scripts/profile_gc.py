@@ -90,7 +90,6 @@ def bench_reachable(count: int, memory: bool) -> None:
                 kind="b",
                 hash=f"{index:064x}",
                 size=1,
-                mtime_ns=1,
             )
 
     with _Stopwatch(f"build tree from {count:,} entries"):

@@ -1,4 +1,5 @@
 """Profile the 1M-file commit path to identify bottlenecks."""
+
 from __future__ import annotations
 
 import cProfile
@@ -8,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from reflake.core import ReflakeRepository
+from reflake import init_repository, open_repository
 
 
 def _touch_1m_files(worktree: Path) -> None:
@@ -27,7 +28,7 @@ def _touch_1m_files(worktree: Path) -> None:
             category = "logs" if (i % 2) == 0 else "other"
             path = worktree / category / f"file_{i:07d}.bin"
         path.touch()
-    print(f"  Done in {time.perf_counter()-t0:.2f}s")
+    print(f"  Done in {time.perf_counter() - t0:.2f}s")
 
 
 def run() -> None:
@@ -36,9 +37,8 @@ def run() -> None:
         worktree.mkdir()
         _touch_1m_files(worktree)
 
-        repo = ReflakeRepository(worktree)
-        from reflake.core.config import LocalConfig
-        LocalConfig(dataset_root=str(worktree), identity="pointer").save(worktree)
+        init_repository(worktree, identity="pointer")
+        repo = open_repository(worktree)
 
         pr = cProfile.Profile()
         print("\nProfiling commit...")
@@ -46,7 +46,7 @@ def run() -> None:
         pr.enable()
         repo.commit("1M snapshot")
         pr.disable()
-        print(f"Commit took: {time.perf_counter()-t0:.2f}s")
+        print(f"Commit took: {time.perf_counter() - t0:.2f}s")
 
         s = io.StringIO()
         ps = pstats.Stats(pr, stream=s).sort_stats("cumulative")

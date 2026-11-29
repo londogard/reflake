@@ -34,8 +34,10 @@ jobs:
       - name: Lint with ruff
         run: uv run ruff check src tests
 
-      - name: Typecheck with pyrefly
-        run: uv run pyrefly check
+      - name: Typecheck with pyrefly (Linux & macOS targets)
+        run: |
+          uv run pyrefly check --python-platform linux
+          uv run pyrefly check --python-platform darwin
 
   test-and-build:
     runs-on: ubuntu-latest

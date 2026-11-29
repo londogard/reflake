@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Generator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -82,6 +88,72 @@ def memory_remote(monkeypatch: pytest.MonkeyPatch):
     return install
 
 
+def _ensure_s3_bucket(root_uri: str, endpoint: str) -> None:
+    """Create *root_uri*'s bucket via SigV4 ``PUT /{bucket}`` on HTTP emulators."""
+    parsed_root = urllib.parse.urlparse(root_uri)
+    if parsed_root.scheme.lower() != "s3" or not parsed_root.netloc:
+        return
+    bucket = parsed_root.netloc
+    parsed_ep = urllib.parse.urlparse(endpoint.rstrip("/"))
+    host = parsed_ep.netloc
+    base_path = parsed_ep.path.rstrip("/")
+    canonical_uri = f"{base_path}/{bucket}"
+    access_key = os.getenv("AWS_ACCESS_KEY_ID", "test")
+    secret_key = os.getenv("AWS_SECRET_ACCESS_KEY", "test")
+    region = os.getenv("AWS_DEFAULT_REGION") or os.getenv("AWS_REGION") or "us-east-1"
+
+    now = datetime.now(UTC)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    datestamp = now.strftime("%Y%m%d")
+    empty_sha = hashlib.sha256(b"").hexdigest()
+    canonical_headers = (
+        f"host:{host}\nx-amz-content-sha256:{empty_sha}\nx-amz-date:{amz_date}\n"
+    )
+    signed_headers = "host;x-amz-content-sha256;x-amz-date"
+    canonical_request = (
+        f"PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{empty_sha}"
+    )
+    scope = f"{datestamp}/{region}/s3/aws4_request"
+    string_to_sign = (
+        "AWS4-HMAC-SHA256\n"
+        f"{amz_date}\n"
+        f"{scope}\n"
+        f"{hashlib.sha256(canonical_request.encode()).hexdigest()}"
+    )
+
+    def _sign(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+    signing_key = _sign(
+        _sign(_sign(_sign(f"AWS4{secret_key}".encode(), datestamp), region), "s3"),
+        "aws4_request",
+    )
+    signature = hmac.new(
+        signing_key, string_to_sign.encode(), hashlib.sha256
+    ).hexdigest()
+    auth = (
+        f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+    req = urllib.request.Request(
+        f"{endpoint.rstrip('/')}/{bucket}",
+        data=b"",
+        method="PUT",
+        headers={
+            "Authorization": auth,
+            "x-amz-date": amz_date,
+            "x-amz-content-sha256": empty_sha,
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=10):
+            pass
+    except urllib.error.HTTPError as err:
+        if err.code != 409:
+            raise
+
+
 @pytest.fixture
 def s3_repo_root() -> Generator[str, None, None]:
     """Live object-store integration fixture (MiniStack, MinIO, AWS S3, R2, GCS)."""
@@ -94,7 +166,7 @@ def s3_repo_root() -> Generator[str, None, None]:
             "Set REFLAKE_IT_URI or REFLAKE_MINISTACK_ENDPOINT to run integration tests"
         )
 
-    from reflake.core.storage import split_remote_uri
+    from reflake.core.storage import _endpoint_options, split_remote_uri
 
     if explicit_uri:
         root_uri, base_prefix = split_remote_uri(explicit_uri)
@@ -105,14 +177,16 @@ def s3_repo_root() -> Generator[str, None, None]:
         prefix = f"repos/{uuid4().hex}"
     uri = f"{root_uri}/{prefix}"
 
-    opts: dict[str, Any] = {}
-    if endpoint:
-        opts["endpoint"] = endpoint
-        opts["allow_http"] = endpoint.startswith("http://")
+    strict = os.getenv("REFLAKE_IT_STRICT") == "1"
+    opts = _endpoint_options(root_uri, endpoint, {})
     try:
+        if endpoint and endpoint.startswith("http://"):
+            _ensure_s3_bucket(root_uri, endpoint)
         store = from_url(root_uri, **opts)
         list(obstore.list(store, prefix=prefix))
     except Exception as exc:  # noqa: BLE001
+        if strict:
+            raise
         pytest.skip(f"Object-store integration endpoint unavailable: {exc}")
     try:
         yield uri

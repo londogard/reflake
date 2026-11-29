@@ -46,18 +46,18 @@ _LINUX_FICLONE = 0x40049409
 
 @lru_cache(maxsize=1)
 def _darwin_clonefile() -> Any | None:
-    if sys.platform != "darwin":
-        return None
-    lib_name = ctypes.util.find_library("c")
-    if not lib_name:
-        return None
-    libc = ctypes.CDLL(lib_name, use_errno=True)
-    fn = getattr(libc, "clonefile", None)
-    if fn is None:
-        return None
-    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
-    fn.restype = ctypes.c_int
-    return fn
+    if sys.platform == "darwin":
+        lib_name = ctypes.util.find_library("c")
+        if not lib_name:
+            return None
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        fn: Any = getattr(libc, "clonefile", None)
+        if fn is None:
+            return None
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        fn.restype = ctypes.c_int
+        return fn
+    return None
 
 
 def _try_reflink_file(source: Path, destination: Path) -> bool:
@@ -834,13 +834,28 @@ class ObstoreObjectStore:
 
 
 def _endpoint_options(
-    endpoint_url: str | None, options: dict[str, Any]
+    root_uri: str, endpoint_url: str | None, options: dict[str, Any]
 ) -> dict[str, Any]:
     cfg = dict(options)
-    if endpoint_url:
-        cfg.setdefault("endpoint", endpoint_url)
-        if endpoint_url.startswith("http://"):
-            cfg.setdefault("allow_http", True)
+    explicit_allow_http = cfg.pop("allow_http", None)
+    scheme = urlparse(root_uri).scheme.lower()
+    if endpoint_url and scheme not in {"http", "https"}:
+        if scheme in {"gs", "gcs"}:
+            cfg.setdefault("base_url", endpoint_url)
+        else:
+            cfg.setdefault("endpoint", endpoint_url)
+    needs_http = (
+        explicit_allow_http is True
+        or root_uri.startswith("http://")
+        or bool(endpoint_url and endpoint_url.startswith("http://"))
+    )
+    if needs_http or explicit_allow_http is not None:
+        client_opts = dict(cfg.get("client_options") or {})
+        client_opts.setdefault(
+            "allow_http",
+            bool(explicit_allow_http) if explicit_allow_http is not None else True,
+        )
+        cfg["client_options"] = client_opts
     return cfg
 
 
@@ -860,7 +875,7 @@ def remote_store(
     uri: str, *, endpoint_url: str | None = None, **options: Any
 ) -> ObstoreObjectStore:
     root_uri, prefix = split_remote_uri(uri)
-    backend = from_url(root_uri, **_endpoint_options(endpoint_url, options))
+    backend = from_url(root_uri, **_endpoint_options(root_uri, endpoint_url, options))
     return ObstoreObjectStore(
         backend, uri=uri, prefix=prefix, endpoint_url=endpoint_url
     )
@@ -884,7 +899,7 @@ class SourceObjectMetadata:
 
 @lru_cache(maxsize=64)
 def _cached_source_store(factory: Any, root_uri: str, endpoint_url: str | None) -> Any:
-    return factory(root_uri, **_endpoint_options(endpoint_url, {}))
+    return factory(root_uri, **_endpoint_options(root_uri, endpoint_url, {}))
 
 
 def _source_backend(

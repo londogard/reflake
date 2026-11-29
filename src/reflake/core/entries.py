@@ -487,16 +487,26 @@ class EntryFactory:
                 ) from error
             objects = [single]
 
-        dest_prefix = normalize_repository_path(
-            destination_path
-            if destination_path is not None
-            else PurePosixPath(normalized_key).name
+        is_root_dest = destination_path in ("", ".")
+        dest_prefix = (
+            ""
+            if is_root_dest
+            else normalize_repository_path(
+                destination_path
+                if destination_path is not None
+                else PurePosixPath(normalized_key).name
+            )
         )
         exact_uri = f"{root_uri}/{normalized_key}"
         exact_matches = [obj for obj in objects if obj.source_uri == exact_uri]
         if len(exact_matches) == 1 and len(objects) == 1:
+            single_dest = (
+                normalize_repository_path(PurePosixPath(normalized_key).name)
+                if is_root_dest
+                else dest_prefix
+            )
             entry = self._entry_from_remote_meta(
-                dest_prefix, exact_matches[0], identity_mode=identity_mode
+                single_dest, exact_matches[0], identity_mode=identity_mode
             )
             if progress is not None:
                 progress(1)
@@ -509,11 +519,18 @@ class EntryFactory:
             )
             if rel is None:
                 continue
-            lp = normalize_repository_path(PurePosixPath(dest_prefix, rel).as_posix())
+            lp = normalize_repository_path(
+                PurePosixPath(dest_prefix, rel).as_posix() if dest_prefix else rel
+            )
             planned.append((lp, obj))
 
         if not planned and exact_matches:
-            planned = [(dest_prefix, exact_matches[0])]
+            fallback_dest = (
+                normalize_repository_path(PurePosixPath(normalized_key).name)
+                if is_root_dest
+                else dest_prefix
+            )
+            planned = [(fallback_dest, exact_matches[0])]
         if not planned:
             raise NotFoundError(f"Cannot ingest empty remote prefix: {raw_source}")
 

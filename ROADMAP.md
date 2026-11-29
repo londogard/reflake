@@ -1,6 +1,6 @@
 # Reflake Roadmap
 
-**Status (v0.8.0).** Reflake v0.8 builds on the v0.7 `obstore` consolidation (17 core/CLI modules and 3 runtime dependencies: `blake3`, `msgspec`, `obstore`) with canonical recursive HAMT Merkle trees, O(changes) streaming worktree commits, CoW reflinks, SQLite-spilling bounded GC, lazy promisor clones, lock-free optimistic CAS retries, zero-GIL `resolve_storage_uris()`, zero-catalog `reflake://s3://...` VFS URIs, ranged Parquet Data PR diffs (`action.yml`), shared retention pins, `SECURITY.md`, and the Format v3 stability specification.
+**Status (v0.8.1).** Reflake v0.8 builds on the v0.7 `obstore` consolidation (17 core/CLI modules and 3 runtime dependencies: `blake3`, `msgspec`, `obstore`) with canonical recursive HAMT Merkle trees, O(changes) streaming worktree commits, CoW reflinks, SQLite-spilling bounded GC, lazy promisor clones, lock-free optimistic CAS retries, zero-GIL `resolve_storage_uris()`, zero-catalog `reflake://s3://...` VFS URIs, ranged Parquet Data PR diffs (`action.yml`), shared retention pins, `SECURITY.md`, and the Format v3 stability specification.
 
 See [`docs/architecture.md`](docs/architecture.md) for the v0.8 design and [`CHANGELOG.md`](CHANGELOG.md) for release history.
 

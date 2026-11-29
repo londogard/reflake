@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and Reflake currently tracks changes before its first public alpha release.
 
+## [0.8.1] - 2026-11-29
+
+### Fixed
+
+- **HTTP object-store endpoint wiring (`obstore` `client_options`):** `remote_store` and external source readers now pass `allow_http=True` via `client_options={"allow_http": True}` (and map `base_url` on `gs://` vs `endpoint` on `s3://`/`az://`) instead of top-level store kwargs, fixing `pyo3-object_store` config panics against `http://` S3/GCS/Azure endpoints.
+- **Root-level remote prefix imports (`destination_path="."` / `""`):** `_materialize_remote` now supports importing remote prefix contents directly into the repository root when `destination_path` is `"."` or `""`.
+- **Cross-platform `pyrefly` typechecking on Linux:** annotated `ctypes` `clonefile` lookup in `storage.py` and updated CI to validate `pyrefly check` against both `--python-platform linux` and `--python-platform darwin`.
+- **S3 integration container matrix & SigV4 bucket bootstrap:** migrated CI container images from retired `nahuelnucera/ministack` and `quay.io/minio/minio:latest` to `ministackorg/ministack:latest` and `cgr.dev/chainguard/minio:latest` (`/tmp/data`), added stdlib SigV4 `CreateBucket` provisioning in `tests/conftest.py`, and enforced `REFLAKE_IT_STRICT=1` in CI.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

@@ -12,7 +12,7 @@ from obstore.store import from_url
 
 from reflake.cli import run_cli
 from reflake.core import ConflictError, open_repository
-from reflake.core.storage import split_remote_uri
+from reflake.core.storage import _endpoint_options, split_remote_uri
 
 pytestmark = pytest.mark.integration
 
@@ -61,8 +61,7 @@ def test_s3_integration_pointer_import_verify_promote_mv_rm(
     root_uri, _ = split_remote_uri(s3_repo_root)
     prefix = f"imports/{uuid4().hex}"
     ep = _endpoint()
-    opts = {"endpoint": ep, "allow_http": ep.startswith("http://")} if ep else {}
-    raw = from_url(root_uri, **opts)
+    raw = from_url(root_uri, **_endpoint_options(root_uri, ep, {}))
     for rel, body in (
         ("root.txt", b"root"),
         ("images/cat.jpg", b"cat"),
@@ -80,6 +79,7 @@ def test_s3_integration_pointer_import_verify_promote_mv_rm(
         "pointer import",
         [f"{root_uri}/{prefix}"],
         identity_mode="pointer",
+        destination_path=".",
     )
     entries = repo.resolve_entries("main")
     assert sorted(entries) == ["images/cat.jpg", "images/dog.jpg", "root.txt"]

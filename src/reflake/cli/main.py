@@ -63,7 +63,7 @@ def _version_string() -> str:
     try:
         return package_version("reflake")
     except PackageNotFoundError:
-        return "0.8.0"
+        return "0.8.1"
 
 
 def _global_parent_parser() -> argparse.ArgumentParser:
